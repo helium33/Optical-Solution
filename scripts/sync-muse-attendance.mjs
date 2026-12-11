@@ -30,7 +30,7 @@ export function toMusePunches(log, sourceId, staff, sourceProject, { allowUnveri
       id: `optical_${id}`,
       data: {
         staffId: staff.id,
-        staffName: String(staff.name || log.staffName || ''),
+        staffName: String(log.staffName || staff.name || ''),
         staffEmail: String(staff.email || ''),
         store: log.branchId,
         action,
@@ -53,6 +53,18 @@ export function toMusePunches(log, sourceId, staff, sourceProject, { allowUnveri
 
 async function main() {
   const [sourceProject, destProject, from, to, mappingFile, ...flags] = process.argv.slice(2);
+  const outboxPath = process.env.ATTENDANCE_OUTBOX_PATH;
+  const retryOnly = flags.includes('--retry-local');
+  if (from === '--local-status' && process.argv.length === 5 && sourceProject && destProject && outboxPath) {
+    const { openAttendanceOutbox } = await import('./attendance-outbox.mjs');
+    const local = openAttendanceOutbox(outboxPath, sourceProject, destProject);
+    try {
+      console.log(JSON.stringify(local.status()));
+    } finally {
+      local.close();
+    }
+    return;
+  }
   if (from === '--check-access' && process.argv.length === 5 && sourceProject && destProject &&
       sourceProject !== destProject) {
     const results = await Promise.allSettled([
@@ -75,12 +87,15 @@ async function main() {
     return;
   }
   if (!sourceProject || !destProject || sourceProject === destProject || !validDate(from) ||
-      !validDate(to) || from > to || !mappingFile || flags.some((flag) => !['--write', '--watch', '--include-unverified'].includes(flag))) {
-    throw new Error('Usage: node scripts/sync-muse-attendance.mjs SOURCE_PROJECT POS_PROJECT FROM_DATE TO_DATE STAFF_MAPPING.json [--write] [--watch] [--include-unverified]');
+      !validDate(to) || from > to || !mappingFile || flags.some((flag) => !['--write', '--watch', '--include-unverified', '--retry-local'].includes(flag))) {
+    throw new Error('Usage: node scripts/sync-muse-attendance.mjs SOURCE_PROJECT POS_PROJECT FROM_DATE TO_DATE STAFF_MAPPING.json [--write] [--watch] [--include-unverified] [--retry-local]');
   }
   const write = flags.includes('--write');
   const watch = flags.includes('--watch');
   if (watch && !write) throw new Error('Run a dry run first. --watch requires --write.');
+  if (retryOnly && (!write || !outboxPath || watch)) {
+    throw new Error('--retry-local requires --write and ATTENDANCE_OUTBOX_PATH and cannot be combined with --watch.');
+  }
   const map = JSON.parse(await readFile(mappingFile, 'utf8'));
   if (!map || Array.isArray(map) || typeof map !== 'object' ||
       Object.keys(map).length === 0 ||
@@ -88,32 +103,35 @@ async function main() {
       new Set(Object.values(map)).size !== Object.keys(map).length) {
     throw new Error('Staff mapping must contain one-to-one Optical staff IDs and Muse POS staff IDs.');
   }
-  const source = getFirestore(initializeApp({ credential: applicationDefault(), projectId: sourceProject }, 'optical'));
+  const outbox = write && outboxPath
+    ? (await import('./attendance-outbox.mjs')).openAttendanceOutbox(outboxPath, sourceProject, destProject)
+    : null;
+  const source = retryOnly ? null
+    : getFirestore(initializeApp({ credential: applicationDefault(), projectId: sourceProject }, 'optical'));
   const target = getFirestore(initializeApp({ credential: applicationDefault(), projectId: destProject }, 'muse'));
   const staffById = new Map();
   let unmapped = 0;
   let eligible = 0;
   let excluded = 0;
   let written = 0;
-  const logs = source.collection('attendance').where('dayKey', '>=', from).where('dayKey', '<=', to);
-  async function syncLog(snapshot) {
-    const log = snapshot.data();
+  const logs = source?.collection('attendance').where('dayKey', '>=', from).where('dayKey', '<=', to);
+  async function syncLog(id, log) {
     const posId = Object.hasOwn(map, log.staffId) ? map[log.staffId] : null;
     if (!posId) {
       unmapped++;
-      return;
+      return false;
     }
     if (!staffById.has(posId)) {
       const match = await target.collection('staff').doc(posId).get();
       if (!match.exists) throw new Error(`Mapped POS staff record does not exist: ${posId}`);
       staffById.set(posId, { ...match.data(), id: posId });
     }
-    const punches = toMusePunches(log, snapshot.id, staffById.get(posId), sourceProject, {
+    const punches = toMusePunches(log, id, staffById.get(posId), sourceProject, {
       allowUnverified: flags.includes('--include-unverified'),
     });
     eligible += punches.length;
     excluded += Number(Boolean(log.checkIn)) + Number(Boolean(log.checkOut)) - punches.length;
-    if (!write || !punches.length) return;
+    if (!write || !punches.length) return true;
     written += await target.runTransaction(async (transaction) => {
       const refs = punches.map(({ id }) => target.collection('attendance_logs').doc(id));
       const existing = await transaction.getAll(...refs);
@@ -125,47 +143,96 @@ async function main() {
       }
       return count;
     });
-  }
-  const report = () => console.log(JSON.stringify({
-    mode: watch ? 'watch' : write ? 'write' : 'dry-run',
-    eligible, written, excluded, unmapped,
-  }));
-  if (!watch) {
-    for await (const snapshot of logs.stream()) await syncLog(snapshot);
-    report();
-    if (unmapped) process.exitCode = 1;
-    return;
+    return true;
   }
 
-  await new Promise((resolve, reject) => {
-    let work = Promise.resolve();
-    let running = true;
-    const detach = () => {
-      if (!running) return;
-      running = false;
-      unsubscribe();
-      process.off('SIGTERM', stop);
-      process.off('SIGINT', stop);
-    };
-    const stop = () => {
-      detach();
-      work.then(resolve, reject);
-    };
-    const fail = (error) => {
-      detach();
-      reject(error);
-    };
-    const unsubscribe = logs.onSnapshot((batch) => {
-      const changes = batch.docChanges().filter(({ type }) => type !== 'removed');
-      work = work.then(async () => {
-        for (const { doc } of changes) await syncLog(doc);
+  async function drain() {
+    if (!outbox) return;
+    for (const entry of outbox.pending()) {
+      if (entry.log.dayKey < from || entry.log.dayKey > to) continue;
+      if (await syncLog(entry.id, entry.log)) outbox.markSynced(entry.id, entry.revision);
+    }
+  }
+
+  async function capture(snapshot) {
+    const log = snapshot.data();
+    if (outbox) {
+      outbox.save(snapshot.id, log);
+    } else {
+      await syncLog(snapshot.id, log);
+    }
+  }
+  const report = () => console.log(JSON.stringify({
+    mode: watch ? 'watch' : retryOnly ? 'retry-local' : write ? 'write' : 'dry-run',
+    eligible, written, excluded, unmapped, ...(outbox?.status() ?? {}),
+  }));
+
+  try {
+    if (!watch) {
+      let sourceError;
+      if (!retryOnly) {
+        try {
+          for await (const snapshot of logs.stream()) await capture(snapshot);
+        } catch (error) {
+          sourceError = error;
+        }
+      }
+      await drain();
+      report();
+      if (sourceError) throw sourceError;
+      if (unmapped) process.exitCode = 1;
+      return;
+    }
+
+    await new Promise((resolve, reject) => {
+      let work = Promise.resolve();
+      let running = true;
+      let retry;
+      const detach = () => {
+        if (!running) return;
+        running = false;
+        clearInterval(retry);
+        unsubscribe();
+        process.off('SIGTERM', stop);
+        process.off('SIGINT', stop);
+      };
+      const stop = () => {
+        detach();
+        work.then(resolve, reject);
+      };
+      const fail = (error) => {
+        detach();
+        // Wait for any saves already handed to the outbox before closing SQLite.
+        work.then(() => reject(error), reject);
+      };
+      const flush = async () => {
+        try {
+          await drain();
+        } catch (error) {
+          if (!outbox) throw error;
+          console.warn(JSON.stringify({ pending: outbox.status().pending, retryCode: error?.code ?? 'unknown' }));
+        }
         report();
-      });
-      work.catch(fail);
-    }, fail);
-    process.on('SIGTERM', stop);
-    process.on('SIGINT', stop);
-  });
+      };
+      const enqueue = (task) => {
+        work = work.then(task);
+        work.catch(fail);
+      };
+      const unsubscribe = logs.onSnapshot((batch) => {
+        const changes = batch.docChanges().filter(({ type }) => type !== 'removed');
+        enqueue(async () => {
+          for (const { doc } of changes) await capture(doc);
+          await flush();
+        });
+      }, fail);
+      if (outbox) retry = setInterval(() => enqueue(flush), 5 * 60 * 1000);
+      process.on('SIGTERM', stop);
+      process.on('SIGINT', stop);
+    });
+  } finally {
+    outbox?.close();
+    await Promise.all([source?.terminate(), target.terminate()]);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -13,7 +13,7 @@ context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 
 cp "$root"/deploy/muse-attendance/{Dockerfile,package.json,package-lock.json} \
-   "$root/scripts/sync-muse-attendance.mjs" "$context/"
+   "$root"/scripts/{sync-muse-attendance.mjs,attendance-outbox.mjs} "$context/"
 
 gcloud services enable artifactregistry.googleapis.com cloudbuild.googleapis.com run.googleapis.com \
   --project="$project"

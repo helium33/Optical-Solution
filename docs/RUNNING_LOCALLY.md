@@ -270,3 +270,44 @@ need review in POS.
 
 The bridge skips location bypasses and client-unverified entries by default.
 Use the verified source workflow for live payroll.
+
+### Keep imported punches on the shop computer
+
+On the shop computer running Node 24, point the bridge at a SQLite file on
+a persistent local disk. The SQLite file contains employee attendance records.
+Keep it in a private folder outside Git and include it in the shop's backups.
+
+```sh
+export ATTENDANCE_OUTBOX_PATH="$HOME/attendance-sync/attendance.sqlite"
+node scripts/sync-muse-attendance.mjs ecommerce-f2834 store-b8644 2026-12-01 2026-12-31 /path/to/staff-map.json --write --watch
+```
+
+The bridge uses Attendance staff IDs as the source of the mapping. It saves
+each source record to SQLite before it reads or writes Muse POS. With the
+outbox enabled, a Muse POS failure leaves records pending and the worker tries
+again every five minutes. Unmapped staff stay pending until a corrected mapping
+is loaded. The existing verification checks still determine whether a punch is
+eligible for payroll.
+
+Open the local history on the same computer using the same database path:
+
+```sh
+node scripts/view-local-attendance.mjs
+```
+
+Visit `http://127.0.0.1:3217` on that computer. The page reads SQLite, so Muse POS
+quota does not affect it. Data already on disk remains after the computer is
+turned off. The worker and local page need the computer to be running to serve
+requests. Start both again after reboot.
+
+When the destination recovers, drain saved records without reading Attendance
+Firebase again:
+
+```sh
+node scripts/sync-muse-attendance.mjs ecommerce-f2834 store-b8644 2026-12-01 2026-12-31 /path/to/staff-map.json --write --retry-local
+```
+
+These commands persist punches that the bridge has already fetched from
+Attendance Firebase. The kiosk still needs its own local/offline capture to
+accept punches while the source Firebase is unavailable. The public Muse POS
+site does not read this computer's loopback history page.
