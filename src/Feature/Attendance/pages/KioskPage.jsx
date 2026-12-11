@@ -254,7 +254,7 @@ export default function KioskPage() {
        tablet's own anonymous session is kept — see lockKiosk for why. */
     await lockKiosk();
     navigate(gatePath, { replace: true });
-  }, [navigate]);
+  }, [gatePath, navigate]);
 
   if (!branch) {
     return (
