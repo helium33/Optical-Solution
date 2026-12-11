@@ -15,6 +15,7 @@ import { useNow } from '../../hooks/useNow';
 import { submitPunch, PUNCH, AUTH_METHOD } from '../../services/attendance.service';
 import { INTENT, ACCESS } from '../../lib/accessPolicy';
 import { BYPASS_TAG } from '../../config/devMode';
+import { DEV_FALLBACK, verifyKioskStaffPin } from '../../services/verification.service';
 import { ADMIN_SEQUENCE } from '../../services/adminReveal';
 import {
   computeWorkSession,
@@ -104,6 +105,7 @@ export default function PunchDialog({
   /* Frozen at send time: `isCheckOut` is derived from the log and flips the
      instant the punch lands, which would relabel the confirmation. */
   const [submitted, setSubmitted] = useState(null);
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -186,9 +188,16 @@ export default function PunchDialog({
 
   const send = useCallback(
     async (auth) => {
+      if (blocked || submitting.current) return;
+      submitting.current = true;
+      const capturedAt = new Date();
       setStep(STEP.WORKING);
       setError(null);
       try {
+        if (DEV_FALLBACK && (auth.method !== AUTH_METHOD.PIN ||
+            (auth.pin !== preVerifiedPin && !(await verifyKioskStaffPin(staff.id, branch.id, auth.pin)).ok))) {
+          throw Object.assign(new Error('PIN verification failed.'), { code: 'permission-denied' });
+        }
         const response = await submitPunch({
           kind,
           branchId: branch.id,
@@ -204,26 +213,29 @@ export default function PunchDialog({
           ip: geo.ip,
           intent,
           locationBypass: geo.bypassed ? BYPASS_TAG : null,
-        }, { log });
+        }, { log, at: capturedAt });
 
         setSubmitted({
           kind,
           isCheckOut,
           workedMinutes: response?.computed?.workedMinutes ?? preview?.workedMinutes ?? null,
           overtimeHours: response?.computed?.overtimeHours ?? preview?.overtimeHours ?? 0,
-          at: new Date(),
+          at: response?.at ? new Date(response.at) : capturedAt,
+          pendingSync: response?.acknowledged === false,
         });
         setStep(STEP.DONE);
-        onSubmitted?.(response);
+
       } catch (submitError) {
         const described = describeError(submitError, t);
         setError(described.message);
         setErrorUnreachable(described.unreachable);
         setStep(STEP.ENTRY);
         setPin('');
+      } finally {
+        submitting.current = false;
       }
     },
-    [kind, branch, staff, overtime, geo, preview, intent, isCheckOut, onSubmitted, t, log],
+    [blocked, kind, branch, staff, overtime, geo, preview, intent, isCheckOut, preVerifiedPin, t, log],
   );
 
   const pinLength = branch?.staffPinLength ?? 4;
@@ -253,16 +265,16 @@ export default function PunchDialog({
   /* The kiosk resets itself. Nobody should have to dismiss a confirmation. */
   useEffect(() => {
     if (step !== STEP.DONE) return undefined;
-    const timer = setTimeout(() => onClose?.(), SUCCESS_MS);
+    const timer = setTimeout(() => (onSubmitted ?? onClose)?.(), SUCCESS_MS);
     return () => clearTimeout(timer);
-  }, [step, onClose]);
+  }, [step, onClose, onSubmitted]);
 
   if (!staff || !branch) return null;
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={step === STEP.DONE ? (onSubmitted ?? onClose) : onClose}
       title={step === STEP.DONE ? null : actionLabel}
       subtitle={step === STEP.DONE ? null : formatClock(now, branch.timezone, { seconds: true })}
       size="md"
@@ -451,7 +463,7 @@ const Cell = ({ label, value, tone }) => (
 
 function SuccessPanel({ staff, branch, submitted }) {
   const { t } = useTranslation();
-  const { isCheckOut, workedMinutes, overtimeHours, at } = submitted;
+  const { isCheckOut, workedMinutes, overtimeHours, at, pendingSync } = submitted;
   const firstName = String(staff.name).split(' ')[0];
 
   return (
@@ -477,6 +489,8 @@ function SuccessPanel({ staff, branch, submitted }) {
         {isCheckOut ? t('punch.clockedOutAt') : t('punch.clockedInAt')}{' '}
         <strong className="font-bold text-ink tabular">{formatClock(at, branch.timezone)}</strong>
       </p>
+
+      {pendingSync && <p role="status" className="mt-2 text-sm text-warn-ink">{t('punch.pendingSync')}</p>}
 
       {isCheckOut && workedMinutes != null ? (
         <div className="mt-6 grid grid-cols-2 gap-3">

@@ -351,6 +351,8 @@ export const getDoc = async (ref) => {
   };
 };
 
+export const getDocFromCache = getDoc;
+
 export const setDoc = async (ref, data, options = {}) => {
   const target = mapFor(ref.name);
   const existing = options.merge ? (target.get(ref.id) ?? {}) : {};

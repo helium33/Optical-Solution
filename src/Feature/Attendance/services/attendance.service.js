@@ -1,6 +1,7 @@
 import {
   documentId,
   getDoc,
+  getDocFromCache,
   getDocs,
   getDocsFromCache,
   onSnapshot,
@@ -115,7 +116,7 @@ export async function fetchLogsByIds(ids = []) {
 
 /* ────────────────────────────── writes ────────────────────────────────── */
 
-const callSubmitPunch = httpsCallable(functions, 'submitPunch');
+const callSubmitPunch = httpsCallable(functions, 'submitPunch', { timeout: 8000 });
 
 /**
  * @param {object} punch
@@ -133,12 +134,12 @@ const callSubmitPunch = httpsCallable(functions, 'submitPunch');
  *   Lets a clock-out skip reading it back from the server first — on a slow
  *   line that read was a full round trip before the write could even start.
  */
-export async function submitPunch(punch, { log = null } = {}) {
+export async function submitPunch(punch, { log = null, at = new Date() } = {}) {
   const payload = {
     ...punch,
     deviceId: deviceFingerprint(),
     /* Sent for drift detection, never used as the recorded time. */
-    clientTime: new Date().toISOString(),
+    clientTime: at.toISOString(),
   };
 
   /* A build that says Functions are not deployed goes straight to the client
@@ -175,7 +176,7 @@ async function submitPunchUnverified(payload, knownLog = null) {
   );
 
   const timezone = branch.timezone;
-  const at = new Date();
+  const at = new Date(payload.clientTime);
   const dayKey = businessDayKey(at, timezone);
   const id = attendanceLogId(branchId, dayKey, staffId);
 
@@ -198,6 +199,9 @@ async function submitPunchUnverified(payload, knownLog = null) {
   };
 
   if (kind === PUNCH.CHECK_IN) {
+    if (knownLog?.id === id && knownLog.checkIn?.at) {
+      throw Object.assign(new Error('Already clocked in for this day.'), { code: 'failed-precondition' });
+    }
     const computed = computeWorkSession({
       checkInAt: at,
       checkOutAt: null,
@@ -205,7 +209,7 @@ async function submitPunchUnverified(payload, knownLog = null) {
       timeZone: timezone,
       now: at,
     });
-    await settleWrite(setDoc(
+    const { acknowledged } = await settleWrite(setDoc(
       attendanceDoc(id),
       {
         branchId,
@@ -229,7 +233,8 @@ async function submitPunchUnverified(payload, knownLog = null) {
       },
       { merge: true },
     ), `clock-in: ${staff.name}, ${dayKey}`);
-    return { id, dayKey, kind };
+    if (!acknowledged) await verifyLocalPunch(id, 'checkIn', event.at);
+    return { id, dayKey, kind, at: event.at, acknowledged };
   }
 
   /* The record the screen already has, when it is the right one; a read only
@@ -251,7 +256,7 @@ async function submitPunchUnverified(payload, knownLog = null) {
     now: at,
   });
 
-  await settleWrite(
+  const { acknowledged } = await settleWrite(
     updateDoc(attendanceDoc(id), {
       checkOut: event,
       status: computed.status,
@@ -262,7 +267,17 @@ async function submitPunchUnverified(payload, knownLog = null) {
     `clock-out: ${staff.name}, ${dayKey}`,
   );
 
-  return { id, dayKey, kind, computed };
+  if (!acknowledged) await verifyLocalPunch(id, 'checkOut', event.at);
+  return { id, dayKey, kind, computed, at: event.at, acknowledged };
+}
+
+async function verifyLocalPunch(id, field, at) {
+  const snapshot = await getDocFromCache(attendanceDoc(id)).catch(() => null);
+  if (snapshot?.data()?.[field]?.at !== at) {
+    throw Object.assign(new Error('The device could not confirm the saved punch.'), {
+      code: 'failed-precondition',
+    });
+  }
 }
 
 const zeroMinutes = () => ({

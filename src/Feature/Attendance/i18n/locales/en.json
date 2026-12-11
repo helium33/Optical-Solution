@@ -71,6 +71,7 @@
     }
   },
   "punch": {
+    "pendingSync": "Saved on this device. It will sync when the connection returns.",
     "enterPin": "Enter your PIN",
     "enterPinTo": "Enter your PIN to {{action}}",
     "useFingerprint": "Use fingerprint",

@@ -198,6 +198,8 @@ export default function KioskPage() {
     }
   }, [session, navigate]);
 
+  const closePunch = useCallback(() => setSelected(null), []);
+
   const logsById = useMemo(() => {
     const map = new Map();
     for (const log of logs ?? []) map.set(log.staffId, log);
@@ -386,7 +388,7 @@ export default function KioskPage() {
 
       <PunchDialog
         open={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={closePunch}
         staff={selected}
         log={selectedLog}
         branch={branch}
