@@ -140,6 +140,7 @@ export async function submitPunch(punch, { log = null, at = new Date() } = {}) {
     deviceId: deviceFingerprint(),
     /* Sent for drift detection, never used as the recorded time. */
     clientTime: at.toISOString(),
+    capturedOffline: !navigator.onLine,
   };
 
   /* A build that says Functions are not deployed goes straight to the client
@@ -194,6 +195,7 @@ async function submitPunchUnverified(payload, knownLog = null) {
     ip: ip ?? null,
     deviceId: payload.deviceId,
     verifiedBy: 'client-unverified',
+    ...(payload.capturedOffline ? { capturedOffline: true } : {}),
     /* Records made with the geofence switched off stay identifiable forever. */
     ...(payload.locationBypass ? { locationBypass: payload.locationBypass } : {}),
   };

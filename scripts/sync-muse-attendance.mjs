@@ -43,6 +43,7 @@ export function toMusePunches(log, sourceId, staff, sourceProject, { allowUnveri
         sourceLogId: sourceId,
         sourceProject,
         verifiedBy: event.verifiedBy,
+        ...(event.capturedOffline === true ? { capturedOffline: true } : {}),
         createdAt: Timestamp.fromMillis(millis),
         clientAt: Timestamp.fromMillis(millis),
       },
