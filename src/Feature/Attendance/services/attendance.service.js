@@ -4,6 +4,7 @@ import {
   getDocFromCache,
   getDocs,
   getDocsFromCache,
+  getDocsFromServer,
   onSnapshot,
   orderBy,
   query,
@@ -81,7 +82,7 @@ export async function queryAttendance(
   } = {},
   /* `fromCache`: answer from this device's copy only, at once, without the
      network. For a first paint — the server's answer follows. */
-  { fromCache = false } = {},
+  { fromCache = false, fromServer = false } = {},
 ) {
   if (!branchIds.length || !fromKey || !toKey) return [];
 
@@ -94,7 +95,8 @@ export async function queryAttendance(
   constraints.unshift(where('branchId', 'in', branchIds.slice(0, 30)));
 
   const q = query(attendanceCol(), ...constraints);
-  const snapshot = fromCache ? await getDocsFromCache(q) : await getDocs(q);
+  const read = fromCache ? getDocsFromCache : fromServer ? getDocsFromServer : getDocs;
+  const snapshot = await read(q);
   let rows = snapshot.docs.map(shapeLog);
 
   if (roles?.length) rows = rows.filter((row) => roles.includes(row.role));

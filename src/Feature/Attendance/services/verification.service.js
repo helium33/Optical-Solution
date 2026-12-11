@@ -102,6 +102,7 @@ export function personSummary(person) {
     role: person.role ?? null,
     branchId: person.branchId ?? null,
     employeeCode: person.employeeCode ?? null,
+    joinedAt: person.joinedAt?.toDate?.().toISOString() ?? person.joinedAt ?? null,
     hasBiometrics: Boolean(person.hasBiometrics),
   };
 }
