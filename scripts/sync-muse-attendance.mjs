@@ -52,6 +52,27 @@ export function toMusePunches(log, sourceId, staff, sourceProject, { allowUnveri
 
 async function main() {
   const [sourceProject, destProject, from, to, mappingFile, ...flags] = process.argv.slice(2);
+  if (from === '--check-access' && process.argv.length === 5 && sourceProject && destProject &&
+      sourceProject !== destProject) {
+    const results = await Promise.allSettled([
+      [sourceProject, 'attendance'],
+      [destProject, 'staff'],
+      [destProject, 'attendance_logs'],
+    ].map(async ([projectId, collection]) => {
+      const db = getFirestore(initializeApp({ credential: applicationDefault(), projectId }, collection));
+      try {
+        await db.collection(collection).select().limit(1).get();
+        console.log(JSON.stringify({ projectId, collection, readable: true }));
+      } catch (error) {
+        console.error(JSON.stringify({ projectId, collection, readable: false, code: error?.code ?? 'unknown' }));
+        throw error;
+      } finally {
+        await db.terminate();
+      }
+    }));
+    if (results.some(({ status }) => status === 'rejected')) process.exitCode = 1;
+    return;
+  }
   if (!sourceProject || !destProject || sourceProject === destProject || !validDate(from) ||
       !validDate(to) || from > to || !mappingFile || flags.some((flag) => !['--write', '--watch', '--include-unverified'].includes(flag))) {
     throw new Error('Usage: node scripts/sync-muse-attendance.mjs SOURCE_PROJECT POS_PROJECT FROM_DATE TO_DATE STAFF_MAPPING.json [--write] [--watch] [--include-unverified]');
