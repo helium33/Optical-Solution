@@ -32,6 +32,8 @@ export default function KioskPage() {
   const { branchId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const historyOnly = new URLSearchParams(location.search).get('view') === 'history';
+  const gatePath = historyOnly ? '/attendance/kiosk?view=history&shop=' + encodeURIComponent(branchId ?? '') : '/attendance/kiosk';
   const { setBranch } = useBranchTheme();
 
   /* Live config: an owner changing the shift end must reach this tablet
@@ -85,8 +87,8 @@ export default function KioskPage() {
   );
   useEffect(() => {
     if (!pendingSignIn) return;
-    navigate(`/attendance/kiosk/${branchId}`, { replace: true, state: null });
-  }, [pendingSignIn, branchId, navigate]);
+    navigate(`/attendance/kiosk/${branchId}${location.search}`, { replace: true, state: null });
+  }, [pendingSignIn, branchId, location.search, navigate]);
   /* Firestore's own sentence for the failure, kept alongside the translated
      one. For a missing index that sentence carries the console URL that
      creates it, which is the entire fix — paraphrasing it away leaves the
@@ -99,9 +101,9 @@ export default function KioskPage() {
   useEffect(() => {
     const session = readKioskSession();
     if (!session || session.expired || session.branchId !== branchId) {
-      navigate('/attendance/kiosk', { replace: true });
+      navigate(gatePath, { replace: true });
     }
-  }, [branchId, navigate, now]);
+  }, [branchId, gatePath, navigate, now]);
 
   /* Any interaction pushes back the idle lock. */
   useEffect(() => {
@@ -194,9 +196,11 @@ export default function KioskPage() {
     if (cameFromGate) {
       closeKioskSession();
       lockKiosk();
-      navigate('/attendance/kiosk', { replace: true });
+      navigate(gatePath, { replace: true });
     }
-  }, [session, navigate]);
+  }, [session, gatePath, navigate]);
+
+  const closePunch = useCallback(() => setSelected(null), []);
 
   const logsById = useMemo(() => {
     const map = new Map();
@@ -249,8 +253,8 @@ export default function KioskPage() {
     /* Signs out an administrator who was signed in on this tablet. The
        tablet's own anonymous session is kept — see lockKiosk for why. */
     await lockKiosk();
-    navigate('/attendance/kiosk', { replace: true });
-  }, [navigate]);
+    navigate(gatePath, { replace: true });
+  }, [gatePath, navigate]);
 
   if (!branch) {
     return (
@@ -379,6 +383,7 @@ export default function KioskPage() {
           branch={branch}
           log={logsById.get(session.staff.id) ?? null}
           logReady={logs !== null}
+          historyOnly={historyOnly}
           onPunch={() => setSelected(session.staff)}
           onClose={endStaffSession}
         />
@@ -386,7 +391,7 @@ export default function KioskPage() {
 
       <PunchDialog
         open={Boolean(selected)}
-        onClose={() => setSelected(null)}
+        onClose={closePunch}
         staff={selected}
         log={selectedLog}
         branch={branch}

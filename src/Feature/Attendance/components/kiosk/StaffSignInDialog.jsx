@@ -7,7 +7,7 @@ import OvertimeToggle from './OvertimeToggle';
 import Spinner from '../ui/Spinner';
 import Avatar from '../ui/Avatar';
 import { roleLabel } from '../../config/roles';
-import { verifyStaffPin } from '../../services/staff.service';
+import { verifyKioskStaffPin } from '../../services/verification.service';
 import { ADMIN_SEQUENCE } from '../../services/adminReveal';
 import { useNow } from '../../hooks/useNow';
 import { computeWorkSession, formatClock, overtimeAppliesAfter } from '../../lib/time';
@@ -90,7 +90,7 @@ export default function StaffSignInDialog({ open, onClose, staff, log, branch, o
       setBusy(true);
       setError(null);
       try {
-        const result = await verifyStaffPin(staff.id, value);
+        const result = await verifyKioskStaffPin(staff.id, staff.branchId, value);
         if (result.ok) {
           onVerified?.(value, overtime);
           return;

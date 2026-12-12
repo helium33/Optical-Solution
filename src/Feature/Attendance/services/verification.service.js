@@ -3,7 +3,7 @@ import { signInAnonymously, signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { verifyPin } from '../lib/crypto';
 import { pickStaffMatch } from '../lib/pinMatch';
-import { fetchBranchStaff, fetchStaffVerifier } from './staff.service';
+import { fetchBranchStaff, fetchStaffVerifier, verifyStaffPin } from './staff.service';
 
 /**
  * Kiosk sign-in: a staff member types their OWN PIN and lands on their own
@@ -102,6 +102,7 @@ export function personSummary(person) {
     role: person.role ?? null,
     branchId: person.branchId ?? null,
     employeeCode: person.employeeCode ?? null,
+    joinedAt: person.joinedAt?.toDate?.().toISOString() ?? person.joinedAt ?? null,
     hasBiometrics: Boolean(person.hasBiometrics),
   };
 }
@@ -130,6 +131,15 @@ export function loadStoredDirectory(branchId) {
   } catch {
     return null;
   }
+}
+
+export async function verifyKioskStaffPin(staffId, branchId, pin) {
+  if (DEV_FALLBACK) {
+    const cached = loadStoredDirectory(branchId)?.candidates.find(({ person }) => person.id === staffId);
+    if (cached && await verifyPin(pin, cached.record)) return { ok: true };
+    if (cached && !navigator.onLine) return { ok: false, reason: 'wrong-pin' };
+  }
+  return verifyStaffPin(staffId, pin);
 }
 
 function storeDirectory(prepared) {

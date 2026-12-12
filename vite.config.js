@@ -122,8 +122,27 @@ const pwa = async () => {
   });
 };
 
-export default defineConfig(async () => ({
-  plugins: [react(), announceRoutes(), await pwa()],
+// The Firebase web SDK settings already ship in the browser bundle. Expose
+// only the fields needed for the other first-party web app to sign in.
+const attendanceWebConfig = (mode) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_FIREBASE_');
+  const config = {
+    apiKey: env.VITE_FIREBASE_API_KEY,
+    authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+    projectId: env.VITE_FIREBASE_PROJECT_ID,
+    appId: env.VITE_FIREBASE_APP_ID,
+  };
+  return {
+    name: 'attendance-web-config',
+    generateBundle() {
+      if (!Object.values(config).every(Boolean)) return;
+      this.emitFile({ type: 'asset', fileName: 'attendance-web-config.json', source: JSON.stringify(config) });
+    },
+  };
+};
+
+export default defineConfig(async ({ mode }) => ({
+  plugins: [react(), announceRoutes(), attendanceWebConfig(mode), await pwa()],
   optimizeDeps: {
     /**
      * Scan only the real entry point.

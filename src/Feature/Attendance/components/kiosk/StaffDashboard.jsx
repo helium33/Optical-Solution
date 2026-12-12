@@ -5,9 +5,11 @@ import { LuLogIn, LuLogOut, LuX, LuTimer } from 'react-icons/lu';
 import Avatar from '../ui/Avatar';
 import Spinner from '../ui/Spinner';
 import { roleLabel } from '../../config/roles';
+import { workingDaysInMonth } from '../../lib/monthly';
 import { queryAttendance, PUNCH } from '../../services/attendance.service';
 import {
   businessDayKey,
+  computeWorkSession,
   formatClock,
   formatDayLabel,
   formatDuration,
@@ -36,14 +38,21 @@ const otHours = (row) =>
 /** Long enough to read a month, short enough that walking away is safe. */
 const IDLE_MS = 60_000;
 
-export default function StaffDashboard({ staff, branch, log, logReady = true, onPunch, onClose }) {
+export default function StaffDashboard({ staff, branch, log, logReady = true, onPunch, onClose, historyOnly = false }) {
   const { t } = useTranslation();
   const [rows, setRows] = useState(null);
+  const [confirmedMonth, setConfirmedMonth] = useState('');
+  const [loadedMonth, setLoadedMonth] = useState('');
+  const [focus, setFocus] = useState('today');
+  const [historyMonth, setHistoryMonth] = useState(null);
 
-  const monthKey = useMemo(
+  const currentMonth = useMemo(
     () => businessDayKey(new Date(), branch.timezone).slice(0, 7),
     [branch.timezone],
   );
+
+  const todayKey = businessDayKey(new Date(), branch.timezone);
+  const monthKey = historyOnly && focus === 'month' ? historyMonth ?? currentMonth : currentMonth;
 
   /* Any touch pushes the timer back; silence closes the screen. */
   useEffect(() => {
@@ -64,6 +73,7 @@ export default function StaffDashboard({ staff, branch, log, logReady = true, on
   useEffect(() => {
     let cancelled = false;
     let serverAnswered = false;
+    let cachedForMonth = false;
     const range = {
       branchIds: [branch.id],
       fromKey: `${monthKey}-01`,
@@ -78,23 +88,35 @@ export default function StaffDashboard({ staff, branch, log, logReady = true, on
        server's answer replaces it when it lands. */
     queryAttendance(range, { fromCache: true })
       .then((cached) => {
-        if (!cancelled && !serverAnswered && cached.length) setRows(mine(cached));
+        if (!cancelled && !serverAnswered && cached.length) {
+          cachedForMonth = true;
+          setRows(mine(cached));
+          setLoadedMonth(monthKey);
+        }
       })
       .catch(() => {});
 
-    queryAttendance(range)
+    queryAttendance(range, { fromServer: historyOnly })
       .then((all) => {
         serverAnswered = true;
-        if (!cancelled) setRows(mine(all));
+        if (!cancelled) {
+          setRows(mine(all));
+          setLoadedMonth(monthKey);
+          setConfirmedMonth(monthKey);
+        }
       })
       .catch(() => {
         serverAnswered = true;
-        if (!cancelled) setRows((current) => current ?? []);
+        if (!cancelled) {
+          if (!cachedForMonth) setRows([]);
+          setLoadedMonth(monthKey);
+          setConfirmedMonth('');
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [branch.id, monthKey, staff.id, log]);
+  }, [branch.id, monthKey, staff.id, log, historyOnly]);
 
   /* Same derivation PunchDialog uses, so the button here and the dialog it
      opens can never disagree about which punch is next. */
@@ -111,6 +133,103 @@ export default function StaffDashboard({ staff, branch, log, logReady = true, on
       lateMinutes: list.reduce((sum, row) => sum + (row.minutes?.late ?? 0), 0),
     };
   }, [rows]);
+
+  if (historyOnly) {
+    const list = loadedMonth === monthKey ? rows : null;
+    const attendanceDays = new Set((list ?? []).filter((row) => row.checkIn?.at).map((row) => row.dayKey));
+    const selectedToday = log ?? list?.find((row) => row.dayKey === todayKey);
+    const joinedDate = staff.joinedAt?.toDate?.() ?? (staff.joinedAt ? new Date(staff.joinedAt) : null);
+    const joinedKey = joinedDate && Number.isFinite(joinedDate.getTime())
+      ? businessDayKey(joinedDate, branch.timezone) : null;
+    const absent = confirmedMonth === monthKey
+      ? workingDaysInMonth(monthKey, { timeZone: branch.timezone })
+        .filter((day) => day < todayKey && (!joinedKey || day >= joinedKey) && !attendanceDays.has(day)).length
+      : '—';
+    const late = (row) => {
+      if (!row?.checkIn?.at) return 0;
+      if (row.checkOut?.at && Number.isFinite(row.minutes?.late)) return row.minutes.late;
+      return computeWorkSession({
+        checkInAt: row.checkIn.at, checkOutAt: row.checkIn.at, shift: row.shiftSnapshot ?? branch.shift,
+        timeZone: branch.timezone,
+      })?.lateMinutes ?? 0;
+    };
+    return (
+      <div className="fixed inset-0 z-50 overflow-y-auto bg-surface">
+        <div className="mx-auto max-w-2xl px-4 py-6">
+          <header className="overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-800 p-5 text-white shadow-lift">
+            <div className="flex items-center gap-3">
+              <Avatar name={staff.name} seed={staff.id} size={48} />
+              <div className="min-w-0 flex-1">
+                <h1 className="break-words text-xl font-bold">{staff.name}</h1>
+                <p className="text-sm text-emerald-100">{branch.shortName} · ကိုယ်ပိုင် Attendance</p>
+              </div>
+              <button type="button" onClick={onClose} aria-label={t('common.close')}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/30">
+                <LuX className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-2" role="group" aria-label="Attendance date range">
+              {[['today', 'ဒီနေ့စာ'], ['month', 'လစဉ်မှတ်တမ်း']].map(([key, label]) => (
+                <button key={key} type="button" onClick={() => setFocus(key)} aria-pressed={focus === key}
+                  className={`rounded-xl px-3 py-2 text-sm font-bold ${focus === key ? 'bg-white text-slate-950' : 'bg-white/10 text-white'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </header>
+          {focus === 'today' ? (
+            <section className="card card-pad mt-4">
+              <h2 className="mb-4 font-semibold">{formatDayLabel(todayKey)}</h2>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <Cell label="Clock-in" value={selectedToday?.checkIn?.at ? formatClock(selectedToday.checkIn.at, branch.timezone) : '—'} />
+                <Cell label="Clock-out" value={selectedToday?.checkOut?.at ? formatClock(selectedToday.checkOut.at, branch.timezone) : '—'} />
+                <Cell label="နောက်ကျ မိနစ်" value={selectedToday?.checkIn?.at ? late(selectedToday) : '—'} />
+              </div>
+            </section>
+          ) : (
+            <section className="card card-pad mt-4">
+              <label className="mb-4 flex items-center justify-between gap-3 text-sm font-semibold">
+                လရွေးပါ
+                <input type="month" value={monthKey} max={currentMonth}
+                  onChange={(event) => { if (/^\d{4}-\d{2}$/.test(event.target.value)) setHistoryMonth(event.target.value); }}
+                  className="rounded-xl border border-line bg-surface px-3 py-2" />
+              </label>
+              {!list ? <Spinner size={24} label={t('common.loading')} /> : (
+                <>
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <Cell label="လာရက်" value={attendanceDays.size} />
+                    <Cell label="ပျက်ရက်" value={absent} />
+                    <Cell label="နောက်ကျ မိနစ်" value={list.reduce((sum, row) => sum + late(row), 0)} />
+                  </div>
+                  <p className="my-3 text-xs text-ink-subtle">
+                    {confirmedMonth === monthKey
+                      ? 'ပျက်ရက်ကို တနင်္လာမှ စနေအထိ ပြီးခဲ့သောရက်များအတွက် တွက်ထားသည်။ ခွင့်နှင့် ပိတ်ရက်များ မခွဲထားပါ။'
+                      : 'Server မှ အတည်ပြုထားသော လစဉ်စာရင်း မရသေးပါ။'}
+                  </p>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[20rem] text-sm">
+                      <thead><tr className="border-b border-line">
+                        <Th align="left">နေ့စွဲ</Th><Th>Clock-in</Th><Th>Clock-out</Th><Th>နောက်ကျ မိနစ်</Th>
+                      </tr></thead>
+                      <tbody>{list.map(row => (
+                        <tr key={row.id} className="border-b border-line/60">
+                          <td className="p-2">{formatDayLabel(row.dayKey)}</td>
+                          <Td>{row.checkIn?.at ? formatClock(row.checkIn.at, branch.timezone) : '—'}</Td>
+                          <Td>{row.checkOut?.at ? formatClock(row.checkOut.at, branch.timezone) : '—'}</Td>
+                          <Td>{late(row)}</Td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+          <p className="mt-6 text-center text-xs text-ink-subtle">{t('staffDash.autoClose')}</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-surface">

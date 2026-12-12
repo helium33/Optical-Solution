@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { LuGlasses, LuArrowRight, LuArrowLeft, LuUsers } from 'react-icons/lu';
 
@@ -105,11 +105,15 @@ export default function KioskGatePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { branchId: branchParam } = useParams();
+  const [viewParams] = useSearchParams();
+  const historyOnly = viewParams.get('view') === 'history';
+  const historyBranch = historyOnly ? viewParams.get('shop') : null;
   const { setBranch } = useBranchTheme();
 
   const { branches: BRANCH_LIST, get } = useBranches();
   const [selected, setSelected] = useState(() => {
     if (branchParam) return branchParam;
+    if (BRANCH_LIST.some((entry) => entry.id === historyBranch)) return historyBranch;
     const remembered = rememberedShop();
     return BRANCH_LIST.some((entry) => entry.id === remembered) ? remembered : null;
   });
@@ -245,7 +249,7 @@ export default function KioskGatePage() {
 
         if (result?.ok) {
           openKioskSession(branch.id, { ttlMinutes: 840 });
-          navigate(`/attendance/kiosk/${branch.id}`, {
+          navigate(`/attendance/kiosk/${branch.id}${historyOnly ? '?view=history' : ''}`, {
             replace: true,
             /* The person, not just their id: the staff screen opens with
                them on its first render instead of fetching the roster again
@@ -267,7 +271,7 @@ export default function KioskGatePage() {
         setBusy(false);
       }
     },
-    [branch, navigate, overtime, refresh],
+    [branch, historyOnly, navigate, overtime, refresh],
   );
 
   const onPinChange = useCallback(
